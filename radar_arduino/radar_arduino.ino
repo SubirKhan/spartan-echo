@@ -5,7 +5,8 @@
   A servo sweeps an HC-SR04 ultrasonic sensor from 0 to 180 degrees and back.
   At each degree we:
     1. Measure the distance to the nearest object
-    2. Turn on the red LED + buzzer if it is closer than WARN_CM, otherwise the green LED
+    2. Turn on the red LED + beep the buzzer if it is closer than WARN_CM, otherwise the green LED
+       (like a car parking sensor: the closer the object, the faster the beeps)
     3. Send "angle,distance." to the laptop over USB (read by the Processing sketch)
 */
 
@@ -25,12 +26,21 @@ const int MAX_CM  = 100;                   // Radar screen range (used by the di
 const int STEP_DELAY_MS = 25;              // Time for the servo to reach each new angle
 const unsigned long ECHO_TIMEOUT_US = 30000;  // Stop waiting for an echo after 30 ms
 
+// ----- Parking-sensor beeping -----
+const int SOLID_CM = 10;        // Closer than this = buzzer stays on (no gaps)
+const int FAST_BEEP_MS = 80;    // Beep speed just above SOLID_CM (fast)
+const int SLOW_BEEP_MS = 400;   // Beep speed just under WARN_CM (slow)
+
 Servo radarServo;
+
+bool buzzerOn = false;                // Is the buzzer currently sounding?
+unsigned long lastBeepSwitchMs = 0;   // When the buzzer last switched on/off
 
 // Helper functions (written below loop)
 void scanAt(int angle);
 int measureDistanceCm();
 void updateAlerts(int distance);
+void updateBuzzer(int distance);
 
 void setup() {
   pinMode(TRIG_PIN, OUTPUT);
@@ -93,6 +103,29 @@ void updateAlerts(int distance) {
   bool tooClose = (distance > 0 && distance < WARN_CM);
 
   digitalWrite(RED_LED_PIN, tooClose ? HIGH : LOW);
-  digitalWrite(BUZZER_PIN,  tooClose ? HIGH : LOW);
   digitalWrite(GREEN_LED_PIN, tooClose ? LOW : HIGH);
+  updateBuzzer(distance);
+}
+
+// Parking-sensor style buzzer:
+//   30 cm or more (or nothing) -> silent
+//   10 to 29 cm               -> beeps, faster as the object gets closer
+//   under 10 cm               -> solid tone
+void updateBuzzer(int distance) {
+  if (distance == 0 || distance >= WARN_CM) {
+    buzzerOn = false;
+  } else if (distance < SOLID_CM) {
+    buzzerOn = true;
+  } else {
+    // Turn the distance into a wait time: 10 cm -> 80 ms, 30 cm -> 400 ms
+    unsigned long beepMs = map(distance, SOLID_CM, WARN_CM, FAST_BEEP_MS, SLOW_BEEP_MS);
+
+    // Once that much time has passed, flip the buzzer (on -> off, or off -> on)
+    if (millis() - lastBeepSwitchMs >= beepMs) {
+      buzzerOn = !buzzerOn;
+      lastBeepSwitchMs = millis();
+    }
+  }
+
+  digitalWrite(BUZZER_PIN, buzzerOn ? HIGH : LOW);
 }

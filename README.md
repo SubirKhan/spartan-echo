@@ -3,8 +3,10 @@
 Tech 60 (Intro to Electronics, SJSU) final project by Subir Khan and Dhiryen Moorthi.
 
 An HC-SR04 ultrasonic sensor rides on an SG90 servo that sweeps 0° → 180° → 0°.
-At every degree the Arduino measures the distance, lights a red LED and buzzer if something is
-closer than 30 cm (green LED otherwise), and sends `angle,distance.` to a laptop.
+At every degree the Arduino measures the distance, lights a red LED if something is closer than
+30 cm (green LED otherwise), and sends `angle,distance.` to a laptop.
+The buzzer works like a car parking sensor: it beeps faster as the object gets closer and stays
+on solid under 10 cm.
 A Processing sketch on the laptop draws a live radar screen (100 cm range).
 
 ```
