@@ -23,18 +23,28 @@ final int BAUD_RATE  = 9600;  // Must match Serial.begin() in the Arduino sketch
 final int MAX_CM  = 100;  // Outer ring of the radar
 final int WARN_CM = 30;   // Closer than this = "OBJECT CLOSE"
 
+// ----- Afterglow -----
+final int TRAIL_DEG = 25;     // How many degrees of fading green trail follow the sweep line
+final int FADE_MS   = 8000;   // How long an object dot takes to fade to dim
+final int MIN_GLOW  = 70;     // Faded dots stay this bright (0-255) until the sweep updates them
+
+// ----- Title bar -----
+final int TITLE_BAR_H = 64;
+
 Serial port;
 
 int currentAngle = 0;
 int currentDistance = 0;
+int sweepDirection = 1;          // 1 = sweeping toward 180, -1 = sweeping back toward 0
 int[] distances = new int[181];  // Last distance seen at each angle (0 = nothing)
+int[] seenAtMs  = new int[181];  // When each angle was last measured (for fading)
 
 // Radar geometry (set in setup)
 float centerX, centerY;  // Center of the radar (bottom middle)
 float radius;            // Radius in pixels of the MAX_CM ring
 
 void setup() {
-  size(1200, 700);
+  size(1200, 760);
   smooth();
 
   centerX = width / 2;
@@ -63,16 +73,23 @@ void serialEvent(Serial p) {
   int distance = int(trim(parts[1]));
   if (angle < 0 || angle > 180) return;
 
+  // Work out which way the servo is moving, so the trail follows behind it
+  if (angle > currentAngle) sweepDirection = 1;
+  if (angle < currentAngle) sweepDirection = -1;
+
   currentAngle = angle;
   currentDistance = distance;
   distances[angle] = distance;  // Overwrites what we saw here on the last sweep
+  seenAtMs[angle] = millis();
 }
 
 void draw() {
   background(0, 15, 0);
   drawGrid();
+  drawSweepTrail();
   drawObjects();
   drawSweepLine();
+  drawTitleBar();
   drawInfoPanel();
 }
 
@@ -112,15 +129,34 @@ void drawGrid() {
   }
 }
 
-// A red mark for every angle where something was detected within range
+// A red mark for every angle where something was detected within range.
+// New marks are bright red and slowly dim, like an old radar screen.
 void drawObjects() {
-  stroke(255, 40, 40);
   strokeWeight(8);
   for (int angle = 0; angle <= 180; angle++) {
     int cm = distances[angle];
     if (cm >= 1 && cm <= MAX_CM) {
+      int ageMs = millis() - seenAtMs[angle];
+      float glow = constrain(map(ageMs, 0, FADE_MS, 255, MIN_GLOW), MIN_GLOW, 255);
+      stroke(255, 40, 40, glow);
       point(toScreenX(angle, cm), toScreenY(angle, cm));
     }
+  }
+}
+
+// Fading green wedge behind the sweep line (the "afterglow").
+// Each 1-degree slice is drawn a little more transparent than the one before it.
+void drawSweepTrail() {
+  noStroke();
+  for (int i = 0; i < TRAIL_DEG; i++) {
+    int a1 = currentAngle - sweepDirection * i;
+    int a2 = a1 - sweepDirection;
+    if (a2 < 0 || a2 > 180) break;  // Stop at the edge of the radar
+
+    fill(80, 255, 80, map(i, 0, TRAIL_DEG, 110, 0));
+    triangle(centerX, centerY,
+             toScreenX(a1, MAX_CM), toScreenY(a1, MAX_CM),
+             toScreenX(a2, MAX_CM), toScreenY(a2, MAX_CM));
   }
 }
 
@@ -151,7 +187,27 @@ void drawInfoPanel() {
     fill(255, 40, 40);
     text("OBJECT CLOSE", 700, height - 32);
   }
+}
 
-  fill(0, 220, 0);
-  text("SPARTAN ECHO", width - 240, height - 32);
+// Bar across the top: project name on the left, team on the right
+void drawTitleBar() {
+  noStroke();
+  fill(0);
+  rect(0, 0, width, TITLE_BAR_H);
+  stroke(0, 140, 0);
+  strokeWeight(1);
+  line(0, TITLE_BAR_H, width, TITLE_BAR_H);
+
+  fill(80, 255, 80);
+  textSize(30);
+  textAlign(LEFT, CENTER);
+  text("SPARTAN ECHO", 30, TITLE_BAR_H / 2 - 2);
+
+  fill(0, 180, 0);
+  textSize(16);
+  text("Ultrasonic Radar  |  Tech 60  |  SJSU", 270, TITLE_BAR_H / 2);
+
+  textAlign(RIGHT, CENTER);
+  text("Subir Khan & Dhiryen Moorthi", width - 30, TITLE_BAR_H / 2);
+  textAlign(LEFT, BASELINE);
 }
