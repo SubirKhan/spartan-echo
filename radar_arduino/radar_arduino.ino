@@ -18,7 +18,7 @@ const int ECHO_PIN      = 11;  // HC-SR04 Echo
 const int SERVO_PIN     = 12;  // SG90 signal (orange wire)
 const int GREEN_LED_PIN = 5;   // Green LED: area clear
 const int RED_LED_PIN   = 6;   // Red LED: object too close
-const int BUZZER_PIN    = 9;   // Active buzzer (on/off only)
+const int BUZZER_PIN    = 9;   // Buzzer (+ leg). Works with the active OR passive buzzer
 
 // ----- Settings -----
 const int WARN_CM = 30;                    // Closer than this = warning
@@ -30,6 +30,8 @@ const unsigned long ECHO_TIMEOUT_US = 30000;  // Stop waiting for an echo after 
 const int SOLID_CM = 10;        // Closer than this = buzzer stays on (no gaps)
 const int FAST_BEEP_MS = 80;    // Beep speed just above SOLID_CM (fast)
 const int SLOW_BEEP_MS = 400;   // Beep speed just under WARN_CM (slow)
+const int BEEP_HZ = 2000;       // Buzzer pitch. tone() makes a passive buzzer sound too
+                                // (tone() uses Timer2, so it doesn't clash with the servo on Timer1)
 
 Servo radarServo;
 
@@ -51,6 +53,16 @@ void setup() {
 
   radarServo.attach(SERVO_PIN);
   Serial.begin(9600);  // Must match the baud rate in the Processing sketch
+
+  // Startup check: two short beeps + red LED flash, so you know the buzzer works
+  for (int i = 0; i < 2; i++) {
+    digitalWrite(RED_LED_PIN, HIGH);
+    tone(BUZZER_PIN, BEEP_HZ);
+    delay(120);
+    digitalWrite(RED_LED_PIN, LOW);
+    noTone(BUZZER_PIN);
+    delay(120);
+  }
 }
 
 void loop() {
@@ -127,5 +139,9 @@ void updateBuzzer(int distance) {
     }
   }
 
-  digitalWrite(BUZZER_PIN, buzzerOn ? HIGH : LOW);
+  // Only touch the buzzer when it needs to change, so the tone stays clean
+  static bool sounding = false;
+  if (buzzerOn && !sounding)  tone(BUZZER_PIN, BEEP_HZ);
+  if (!buzzerOn && sounding)  noTone(BUZZER_PIN);
+  sounding = buzzerOn;
 }
