@@ -5,6 +5,12 @@
   Reads "angle,distance." messages from the Arduino over USB
   and draws a live radar screen.
 
+  Controls (sent to the Arduino as "S" or "A<angle>"):
+    SWEEP / 0° ... 180° buttons   sweep back and forth, or hold the sensor at that angle
+    Click on the radar            point the sensor where you clicked
+    Left / right arrow keys       turn the sensor 5 degrees
+    S key                         back to sweeping
+
   IMPORTANT: Close the Arduino IDE Serial Monitor before running this.
   Only one program can use the serial port at a time.
 */
@@ -28,7 +34,13 @@ final int TRAIL_DEG   = 25;    // Degrees of fading green trail behind the sweep
 final int FADE_MS     = 6000;  // How long an object takes to fade out completely
 final int NEIGHBOR_CM = 5;     // An object only shows if the next angle saw something within this many cm (hides stray echoes)
 final int TITLE_BAR_H = 64;
+final int MODE_BAR_H  = 48;
 final int INFO_BAR_H  = 80;
+
+// ----- Sensor control -----
+final String[] MODE_LABELS = {"SWEEP", "0°", "30°", "60°", "90°", "120°", "150°", "180°"};
+final int[]    MODE_VALUES = {-1, 0, 30, 60, 90, 120, 150, 180};  // -1 = sweep
+final int      NUDGE_DEG   = 5;  // How far one arrow-key press turns the sensor
 
 // ----- Colors -----
 final color BG         = color(4, 12, 6);
@@ -45,13 +57,14 @@ int currentDistance = 0;
 int sweepDirection = 1;          // 1 = sweeping toward 180, -1 = sweeping back toward 0
 int[] distances = new int[181];  // Last distance seen at each angle (0 = nothing)
 int[] seenAtMs  = new int[181];  // When each angle was last measured (for fading)
+int selectedMode = -1;           // -1 = sweeping, 0..180 = sensor held at that angle
 
 // Radar geometry (set in setup)
 float centerX, centerY;  // Center of the radar (bottom middle)
 float radius;            // Radius in pixels of the MAX_CM ring
 
 void setup() {
-  size(1200, 760);
+  size(1200, 808);
   smooth(8);
 
   centerX = width / 2;
@@ -116,8 +129,55 @@ void draw() {
   drawSweepTrail();
   drawObjects();
   drawSweepLine();
+  drawHeldBlip();
   drawTitleBar();
+  drawModeBar();
   drawInfoBar();
+}
+
+// ----- Sensor control -----
+
+// Tells the Arduino to sweep (-1) or to hold the sensor at one angle (0..180)
+void setMode(int angle) {
+  selectedMode = angle;
+  if (port != null) {
+    port.write(angle < 0 ? "S\n" : "A" + angle + "\n");
+  }
+}
+
+// Where each button sits in the mode bar
+float buttonX(int i) { return i == 0 ? 120 : 218 + (i - 1) * 70; }
+float buttonW(int i) { return i == 0 ? 90 : 62; }
+final float BUTTON_Y = TITLE_BAR_H + 8;
+final float BUTTON_H = MODE_BAR_H - 16;
+
+boolean overButton(int i) {
+  return mouseX >= buttonX(i) && mouseX <= buttonX(i) + buttonW(i)
+      && mouseY >= BUTTON_Y && mouseY <= BUTTON_Y + BUTTON_H;
+}
+
+void mousePressed() {
+  for (int i = 0; i < MODE_LABELS.length; i++) {
+    if (overButton(i)) {
+      setMode(MODE_VALUES[i]);
+      return;
+    }
+  }
+  // Click on the radar: point the sensor at that spot
+  if (mouseY <= centerY + 10 && dist(mouseX, mouseY, centerX, centerY) <= radius + 30) {
+    int angle = round(degrees(atan2(centerY - mouseY, mouseX - centerX)));
+    setMode(constrain(angle, 0, 180));
+  }
+}
+
+void keyPressed() {
+  if (key == 's' || key == 'S') {
+    setMode(-1);
+  } else if (key == CODED && (keyCode == LEFT || keyCode == RIGHT)) {
+    int from = selectedMode >= 0 ? selectedMode : currentAngle;
+    int step = (keyCode == LEFT) ? NUDGE_DEG : -NUDGE_DEG;  // 180° is on the left of the screen
+    setMode(constrain(from + step, 0, 180));
+  }
 }
 
 // Converts a radar position (angle in degrees, distance in cm) to screen x/y.
@@ -187,6 +247,12 @@ boolean hasNeighbor(int angle) {
   return false;
 }
 
+// Should the reading at this angle be drawn? While the sensor is held still, only one angle
+// gets new readings, so that angle is always shown even without a neighbor.
+boolean passesFilter(int angle) {
+  return hasNeighbor(angle) || (selectedMode >= 0 && angle == currentAngle);
+}
+
 // Average of this reading and nearby readings from the same object (2 degrees each side).
 // The sensor jitters by a few cm, so this turns a zig-zag into a smooth outline.
 float smoothedCm(int angle) {
@@ -215,7 +281,7 @@ void drawObjects() {
   strokeCap(ROUND);
   for (int angle = 0; angle <= 180; angle++) {
     int cm = distances[angle];
-    if (!inRange(cm) || !hasNeighbor(angle)) continue;
+    if (!inRange(cm) || !passesFilter(angle)) continue;
     float glow = glowAt(angle);
     if (glow <= 0) continue;
 
@@ -243,6 +309,7 @@ void drawObjects() {
 // Fading green wedge behind the sweep line (the "afterglow").
 // Each 1-degree slice is drawn a little more transparent than the one before it.
 void drawSweepTrail() {
+  if (selectedMode >= 0) return;  // No trail while the sensor is held at one angle
   noStroke();
   for (int i = 0; i < TRAIL_DEG; i++) {
     int a1 = currentAngle - sweepDirection * i;
@@ -264,6 +331,22 @@ void drawSweepLine() {
   noStroke();
   fill(SWEEP);
   ellipse(centerX, centerY, 12, 12);
+}
+
+// While the sensor is held at one angle, the object it sees is a single reading, which would be
+// a tiny dot under the sweep line. Draw it as a short arc across the sensor's beam instead.
+void drawHeldBlip() {
+  if (selectedMode < 0 || !inRange(currentDistance)) return;
+  color c = currentDistance < WARN_CM ? NEAR_COLOR : FAR_COLOR;
+  float d = 2 * currentDistance * radius / MAX_CM;
+  noFill();
+  strokeCap(ROUND);
+  stroke(c, 70);
+  strokeWeight(18);
+  arc(centerX, centerY, d, d, radians(-currentAngle - 6), radians(-currentAngle + 6));
+  stroke(c);
+  strokeWeight(6);
+  arc(centerX, centerY, d, d, radians(-currentAngle - 6), radians(-currentAngle + 6));
 }
 
 // Bar across the top: project name on the left, team on the right
@@ -289,6 +372,41 @@ void drawTitleBar() {
   textAlign(LEFT, BASELINE);
 }
 
+// Strip under the title bar: SWEEP and fixed-angle buttons, plus a hint for the other controls
+void drawModeBar() {
+  float top = TITLE_BAR_H;
+  noStroke();
+  fill(0);
+  rect(0, top + 1, width, MODE_BAR_H - 1);
+  stroke(GRID);
+  strokeWeight(1);
+  line(0, top + MODE_BAR_H, width, top + MODE_BAR_H);
+
+  float mid = top + MODE_BAR_H / 2;
+  noStroke();
+  fill(GRID_TEXT);
+  textSize(14);
+  textAlign(LEFT, CENTER);
+  text("SENSOR", 30, mid);
+
+  textAlign(CENTER, CENTER);
+  for (int i = 0; i < MODE_LABELS.length; i++) {
+    boolean selected = (selectedMode == MODE_VALUES[i]);
+    strokeWeight(1);
+    stroke(selected || overButton(i) ? SWEEP : GRID);
+    fill(selected ? SWEEP : color(0));
+    rect(buttonX(i), BUTTON_Y, buttonW(i), BUTTON_H, 6);
+    fill(selected ? BG : (overButton(i) ? SWEEP : GRID_TEXT));
+    text(MODE_LABELS[i], buttonX(i) + buttonW(i) / 2, mid - 1);
+  }
+
+  noStroke();
+  fill(GRID_TEXT);
+  textAlign(RIGHT, CENTER);
+  text("Click the radar to aim    ← →  turn 5°    S  sweep", width - 30, mid);
+  textAlign(LEFT, BASELINE);
+}
+
 // Bar across the bottom: angle, distance, nearest object and a CLEAR / OBJECT CLOSE badge
 void drawInfoBar() {
   float top = height - INFO_BAR_H;
@@ -303,7 +421,7 @@ void drawInfoBar() {
   textAlign(LEFT, CENTER);
   textSize(14);
   fill(GRID_TEXT);
-  text("ANGLE", 40, mid - 16);
+  text(selectedMode < 0 ? "ANGLE (SWEEP)" : "ANGLE (HELD)", 40, mid - 16);
   text("DISTANCE", 200, mid - 16);
   text("NEAREST OBJECT", 420, mid - 16);
 
@@ -315,7 +433,7 @@ void drawInfoBar() {
   // Nearest object still on screen
   int nearestAngle = -1;
   for (int a = 0; a <= 180; a++) {
-    if (inRange(distances[a]) && hasNeighbor(a) && glowAt(a) > 0) {
+    if (inRange(distances[a]) && passesFilter(a) && glowAt(a) > 0) {
       if (nearestAngle < 0 || distances[a] < distances[nearestAngle]) nearestAngle = a;
     }
   }

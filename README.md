@@ -7,7 +7,8 @@ At every degree the Arduino measures the distance, lights a red LED if something
 30 cm (green LED otherwise), and sends `angle,distance.` to a laptop.
 The buzzer works like a car parking sensor: it beeps faster as the object gets closer and stays
 on solid under 10 cm.
-A Processing sketch on the laptop draws a live radar screen (100 cm range).
+A Processing sketch on the laptop draws a live radar screen (60 cm range) and can tell the
+sensor to sweep or to hold one angle.
 
 ```
 radar_arduino/radar_arduino.ino   Arduino sketch (sensor, servo, LEDs, buzzer)
@@ -23,7 +24,7 @@ radar_display/radar_display.pde   Processing sketch (radar screen)
 | SG90 servo signal (orange) | D12 | Red → 5V, brown → GND |
 | Green LED + 220 Ω | D5 | Area clear |
 | Red LED + 220 Ω | D6 | Object under 30 cm |
-| Active buzzer | D9 | On/off only |
+| Passive buzzer | D9 | Driven with `tone()` at 2 kHz (stays silent with a plain HIGH) |
 | 470 µF capacitor (optional) | 5V / GND rails | Smooths servo current spikes. Stripe (−) to GND |
 
 LED long leg (+) goes to the pin through the 220 Ω resistor; short leg to GND.
@@ -50,6 +51,18 @@ The board is powered from the laptop's USB cable.
    ```
 4. If the radar doesn't move, stop the sketch, change `PORT_INDEX` near the top of the file to
    the number of your Arduino's port (the same one you picked in the Arduino IDE), and run again.
+
+### Controls
+
+| Control | What it does |
+|---|---|
+| **SWEEP** button or **S** key | Sensor sweeps back and forth (the default) |
+| **0° … 180°** buttons | Sensor stops and points at that angle |
+| Click on the radar | Sensor points where you clicked |
+| **←** / **→** arrow keys | Turn the sensor 5° left / right |
+
+The display sends these to the Arduino as text lines: `S` to sweep, `A90` to hold at 90°.
+You can type the same lines into the Arduino Serial Monitor (set the line ending to "Newline").
 
 **Only one program can use the serial port at a time.** If Processing shows "Port busy",
 close the Arduino IDE Serial Monitor (or any other program using the port) and try again.

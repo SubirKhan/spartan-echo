@@ -9,6 +9,10 @@
     2. Turn on the red LED + beep the buzzer if it is closer than WARN_CM, otherwise the green LED
        (like a car parking sensor: the closer the object, the faster the beeps)
     3. Send "angle,distance." to the laptop over USB (read by the Processing sketch)
+
+  The laptop can also send commands back (one per line):
+    S     -> sweep back and forth (the default)
+    A90   -> stop and point at 90 degrees (any angle from 0 to 180)
 */
 
 #include <Servo.h>
@@ -19,7 +23,7 @@ const int ECHO_PIN      = 11;  // HC-SR04 Echo
 const int SERVO_PIN     = 12;  // SG90 signal (orange wire)
 const int GREEN_LED_PIN = 5;   // Green LED: area clear
 const int RED_LED_PIN   = 6;   // Red LED: object too close
-const int BUZZER_PIN    = 9;   // Active buzzer (on/off only)
+const int BUZZER_PIN    = 9;   // Passive buzzer (needs tone(), stays silent with a plain HIGH)
 
 // ----- Settings -----
 const int WARN_CM = 30;                    // Closer than this = warning
@@ -37,20 +41,31 @@ const unsigned long SWEEP_MS = 6000;  // Time for one sweep (0 -> 180), in milli
 const unsigned long PING_EVERY_MS = 30;  // Take a distance reading this often
 const int SERVO_MIN_US = 544;   // Servo pulse width at 0 degrees (Servo library default)
 const int SERVO_MAX_US = 2400;  // Servo pulse width at 180 degrees (Servo library default)
+const float MAX_TURN_DEG_PER_S = 120.0;  // Top speed when moving to a new angle (no sudden jumps)
 
 // ----- Parking-sensor beeping -----
 const int SOLID_CM = 10;        // Closer than this = buzzer stays on (no gaps)
 const int FAST_BEEP_MS = 80;    // Beep speed just above SOLID_CM (fast)
 const int SLOW_BEEP_MS = 400;   // Beep speed just under WARN_CM (slow)
+const int BEEP_HZ = 2000;       // Pitch of the beep
 
 Servo radarServo;
 
-bool buzzerOn = false;                // Is the buzzer currently sounding?
+bool buzzerOn = false;                // Should the buzzer be sounding?
+bool buzzerSounding = false;          // Is tone() currently playing?
 unsigned long lastBeepSwitchMs = 0;   // When the buzzer last switched on/off
 unsigned long lastPingMs = 0;         // When we last took a distance reading
 int lastReadings[3] = {0, 0, 0};      // The three most recent raw readings (for the noise filter)
 
+int fixedAngle = -1;                  // -1 = sweep mode, 0..180 = hold the sensor at this angle
+float servoAngle = 0;                 // Where the servo is pointing right now
+unsigned long lastMoveMs = 0;         // When servoAngle was last updated
+char command[8];                      // Command being received from the laptop
+int commandLength = 0;
+
 // Helper functions (written below loop)
+void readCommands();
+float turnToward(float target);
 float sweepAngle();
 int measureDistanceCm();
 int filteredDistanceCm();
@@ -71,18 +86,24 @@ void setup() {
   // Startup check: two short beeps + red LED flashes, so you know the buzzer works
   for (int i = 0; i < 2; i++) {
     digitalWrite(RED_LED_PIN, HIGH);
-    digitalWrite(BUZZER_PIN, HIGH);
+    tone(BUZZER_PIN, BEEP_HZ);
     delay(120);
     digitalWrite(RED_LED_PIN, LOW);
-    digitalWrite(BUZZER_PIN, LOW);
+    noTone(BUZZER_PIN);
     delay(120);
   }
 }
 
 void loop() {
-  // 1. Move the servo to where the clock says it should be right now.
-  //    writeMicroseconds gives much finer steps than write(degrees), so the motion is smooth.
-  float angle = sweepAngle();
+  // 0. Check for a command from the laptop (sweep, or hold a fixed angle)
+  readCommands();
+
+  // 1. Move the servo: in sweep mode to where the clock says it should be right now,
+  //    otherwise to the fixed angle. turnToward() limits the speed, so switching modes
+  //    never makes the servo jump. writeMicroseconds gives much finer steps than
+  //    write(degrees), so the motion is smooth.
+  float target = (fixedAngle < 0) ? sweepAngle() : fixedAngle;
+  float angle = turnToward(target);
   radarServo.writeMicroseconds(SERVO_MIN_US + angle * (SERVO_MAX_US - SERVO_MIN_US) / 180.0);
 
   // 2. Every PING_EVERY_MS, take a reading while the servo keeps moving.
@@ -98,6 +119,41 @@ void loop() {
     Serial.print(distance);
     Serial.print(".");
   }
+}
+
+// Reads characters from the laptop. A full line is one command:
+//   "S" = sweep,  "A90" = hold at 90 degrees.
+void readCommands() {
+  while (Serial.available() > 0) {
+    char c = Serial.read();
+    if (c == '\n' || c == '\r') {
+      command[commandLength] = '\0';
+      if (command[0] == 'S') {
+        fixedAngle = -1;
+      } else if (command[0] == 'A') {
+        int a = atoi(command + 1);
+        if (a >= 0 && a <= 180) fixedAngle = a;
+      }
+      commandLength = 0;
+    } else if (commandLength < (int)sizeof(command) - 1) {
+      command[commandLength++] = c;
+    }
+  }
+}
+
+// Moves servoAngle toward target, but no faster than MAX_TURN_DEG_PER_S.
+float turnToward(float target) {
+  unsigned long now = millis();
+  float maxStep = MAX_TURN_DEG_PER_S * (now - lastMoveMs) / 1000.0;
+  lastMoveMs = now;
+  if (target > servoAngle + maxStep) {
+    servoAngle += maxStep;
+  } else if (target < servoAngle - maxStep) {
+    servoAngle -= maxStep;
+  } else {
+    servoAngle = target;
+  }
+  return servoAngle;
 }
 
 // Where the servo should point right now (0 to 180 degrees), worked out from the clock.
@@ -181,5 +237,13 @@ void updateBuzzer(int distance) {
     }
   }
 
-  digitalWrite(BUZZER_PIN, buzzerOn ? HIGH : LOW);
+  // A passive buzzer needs a tone, not just HIGH. Only start/stop it when the state
+  // changes: calling tone() over and over would restart it and make it click.
+  if (buzzerOn && !buzzerSounding) {
+    tone(BUZZER_PIN, BEEP_HZ);
+    buzzerSounding = true;
+  } else if (!buzzerOn && buzzerSounding) {
+    noTone(BUZZER_PIN);
+    buzzerSounding = false;
+  }
 }
