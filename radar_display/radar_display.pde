@@ -12,10 +12,10 @@
 import processing.serial.*;
 
 // ----- Serial port -----
-// When this sketch starts, the console prints a numbered list of ports.
-// Change PORT_INDEX to the number of your Arduino's port.
-//   Windows: usually "COM3", "COM4", ...
-//   Mac:     usually "/dev/cu.usbserial-..." or "/dev/cu.wchusbserial-..."
+// The sketch finds the Arduino by itself (any port with "usbserial",
+// "usbmodem", "ttyUSB" or "ttyACM" in its name).
+// If it can't (e.g. on Windows), it falls back to PORT_INDEX:
+// the console prints a numbered list of ports - set this to your Arduino's number.
 final int PORT_INDEX = 0;
 final int BAUD_RATE  = 9600;  // Must match Serial.begin() in the Arduino sketch
 
@@ -55,8 +55,28 @@ void setup() {
   println("Available serial ports:");
   printArray(Serial.list());
 
-  port = new Serial(this, Serial.list()[PORT_INDEX], BAUD_RATE);
+  String portName = findArduinoPort();
+  if (portName == null) {
+    println("No Arduino found. Plug it in and run the sketch again.");
+    return;
+  }
+  println("Using port: " + portName);
+  port = new Serial(this, portName, BAUD_RATE);
   port.bufferUntil('.');  // Call serialEvent() each time a full message arrives
+}
+
+// Picks the Arduino's USB port so nobody has to set PORT_INDEX by hand.
+// On a Mac, the "/dev/cu." version of the port is the one to use.
+String findArduinoPort() {
+  String[] ports = Serial.list();
+  for (String p : ports) {
+    if (p.startsWith("/dev/cu.") && (p.contains("usbserial") || p.contains("usbmodem"))) return p;
+  }
+  for (String p : ports) {
+    if (p.contains("usbserial") || p.contains("usbmodem") || p.contains("ttyUSB") || p.contains("ttyACM")) return p;
+  }
+  if (PORT_INDEX < ports.length) return ports[PORT_INDEX];
+  return null;
 }
 
 // Runs automatically whenever a message ending in '.' arrives
@@ -186,6 +206,11 @@ void drawInfoPanel() {
   if (currentDistance >= 1 && currentDistance < WARN_CM) {
     fill(255, 40, 40);
     text("OBJECT CLOSE", 700, height - 32);
+  }
+
+  if (port == null) {
+    fill(255, 40, 40);
+    text("NO ARDUINO FOUND - plug it in and restart", 700, height - 32);
   }
 }
 
