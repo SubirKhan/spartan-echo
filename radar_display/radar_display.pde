@@ -21,16 +21,22 @@ final int BAUD_RATE  = 9600;  // Must match Serial.begin() in the Arduino sketch
 
 // ----- Radar settings -----
 final int MAX_CM  = 60;   // Outer ring of the radar (60 cm keeps walls/furniture off the screen)
-final int WARN_CM = 30;   // Closer than this = "OBJECT CLOSE"
+final int WARN_CM = 30;   // Closer than this = "OBJECT CLOSE" (same as the Arduino's red LED)
 
-// ----- Afterglow -----
-final int TRAIL_DEG = 25;     // How many degrees of fading green trail follow the sweep line
-final int FADE_MS   = 6000;   // How long an object dot takes to fade out completely
-final int MIN_GLOW  = 0;      // 0 = old dots disappear if the sweep doesn't see them again
-final int NEIGHBOR_CM = 5;    // A dot only shows if the next angle saw something within this many cm (hides stray echoes)
-
-// ----- Title bar -----
+// ----- Look -----
+final int TRAIL_DEG   = 25;    // Degrees of fading green trail behind the sweep line
+final int FADE_MS     = 6000;  // How long an object takes to fade out completely
+final int NEIGHBOR_CM = 5;     // An object only shows if the next angle saw something within this many cm (hides stray echoes)
 final int TITLE_BAR_H = 64;
+final int INFO_BAR_H  = 80;
+
+// ----- Colors -----
+final color BG         = color(4, 12, 6);
+final color GRID       = color(0, 110, 40);
+final color GRID_TEXT  = color(0, 170, 60);
+final color SWEEP      = color(80, 255, 120);
+final color FAR_COLOR  = color(255, 200, 0);    // Object in range but safe (LED green)
+final color NEAR_COLOR = color(255, 50, 50);    // Object closer than WARN_CM (LED red)
 
 Serial port;
 
@@ -46,13 +52,12 @@ float radius;            // Radius in pixels of the MAX_CM ring
 
 void setup() {
   size(1200, 760);
-  smooth();
+  smooth(8);
 
   centerX = width / 2;
-  centerY = height - 130;
-  radius  = 500;
+  centerY = height - INFO_BAR_H - 50;
+  radius  = 520;
 
-  // Show every available serial port so you can pick the right one
   println("Available serial ports:");
   printArray(Serial.list());
 
@@ -105,13 +110,14 @@ void serialEvent(Serial p) {
 }
 
 void draw() {
-  background(0, 15, 0);
+  background(BG);
+  drawWarningZone();
   drawGrid();
   drawSweepTrail();
   drawObjects();
   drawSweepLine();
   drawTitleBar();
-  drawInfoPanel();
+  drawInfoBar();
 }
 
 // Converts a radar position (angle in degrees, distance in cm) to screen x/y.
@@ -123,61 +129,115 @@ float toScreenY(float angle, float cm) {
   return centerY - sin(radians(angle)) * cm * radius / MAX_CM;
 }
 
+boolean inRange(int cm) {
+  return cm >= 1 && cm <= MAX_CM;
+}
+
+// Faint red half-circle showing the "too close" zone (inside WARN_CM).
+// It glows brighter while the sensor is looking at something inside it.
+void drawWarningZone() {
+  boolean alert = currentDistance >= 1 && currentDistance < WARN_CM;
+  float d = 2 * WARN_CM * radius / MAX_CM;
+  noStroke();
+  fill(255, 40, 40, alert ? 45 : 14);
+  arc(centerX, centerY, d, d, PI, TWO_PI, PIE);
+}
+
 // Four range rings (every MAX_CM/4 cm) and angle lines every 30 degrees
 void drawGrid() {
-  stroke(0, 140, 0);
-  strokeWeight(1.5);
   noFill();
   textSize(14);
 
   int ringStep = MAX_CM / 4;
   for (int cm = ringStep; cm <= MAX_CM; cm += ringStep) {
     float d = 2 * cm * radius / MAX_CM;
+    stroke(cm == WARN_CM ? color(200, 50, 50) : GRID);  // The warning ring is red
+    strokeWeight(cm == MAX_CM ? 2 : 1);
     arc(centerX, centerY, d, d, PI, TWO_PI);
 
-    fill(0, 200, 0);
-    text(cm + " cm", toScreenX(0, cm) - 40, centerY + 20);
+    noStroke();
+    fill(cm == WARN_CM ? color(230, 80, 80) : GRID_TEXT);
+    textAlign(CENTER, TOP);
+    text(cm + " cm", toScreenX(0, cm), centerY + 8);
     noFill();
   }
 
+  stroke(GRID);
+  strokeWeight(1);
   for (int angle = 0; angle <= 180; angle += 30) {
     line(centerX, centerY, toScreenX(angle, MAX_CM), toScreenY(angle, MAX_CM));
 
-    fill(0, 200, 0);
+    noStroke();
+    fill(GRID_TEXT);
     textAlign(CENTER, CENTER);
-    text(angle + "°", toScreenX(angle, MAX_CM + 6), toScreenY(angle, MAX_CM + 6));
-    textAlign(LEFT, BASELINE);
-    noFill();
+    text(angle + "°", toScreenX(angle, MAX_CM + 4), toScreenY(angle, MAX_CM + 4));
+    stroke(GRID);
   }
-}
-
-// A mark for every angle where something was detected within range.
-// Yellow = in range but safe (LED green), red = closer than WARN_CM (LED red).
-// New marks are bright and slowly dim, like an old radar screen.
-void drawObjects() {
-  strokeWeight(8);
-  for (int angle = 0; angle <= 180; angle++) {
-    int cm = distances[angle];
-    if (cm >= 1 && cm <= MAX_CM && hasNeighbor(angle)) {
-      int ageMs = millis() - seenAtMs[angle];
-      float glow = constrain(map(ageMs, 0, FADE_MS, 255, MIN_GLOW), MIN_GLOW, 255);
-      if (glow <= 0) continue;
-      if (cm < WARN_CM) stroke(255, 40, 40, glow);   // close: red, same as the LED
-      else              stroke(255, 200, 0, glow);   // far: yellow
-      point(toScreenX(angle, cm), toScreenY(angle, cm));
-    }
-  }
+  textAlign(LEFT, BASELINE);
 }
 
 // True if the angle next to this one saw something at about the same distance.
-// Real objects are wider than 1 degree, so a dot with no neighbor is usually a stray echo.
+// Real objects are wider than 1 degree, so a reading with no neighbor is usually a stray echo.
 boolean hasNeighbor(int angle) {
   int cm = distances[angle];
   for (int n = angle - 1; n <= angle + 1; n += 2) {
     if (n < 0 || n > 180) continue;
-    if (distances[n] >= 1 && abs(distances[n] - cm) <= NEIGHBOR_CM) return true;
+    if (inRange(distances[n]) && abs(distances[n] - cm) <= NEIGHBOR_CM) return true;
   }
   return false;
+}
+
+// Average of this reading and nearby readings from the same object (2 degrees each side).
+// The sensor jitters by a few cm, so this turns a zig-zag into a smooth outline.
+float smoothedCm(int angle) {
+  int cm = distances[angle];
+  float sum = 0;
+  int count = 0;
+  for (int n = angle - 2; n <= angle + 2; n++) {
+    if (n < 0 || n > 180) continue;
+    if (inRange(distances[n]) && abs(distances[n] - cm) <= NEIGHBOR_CM) {
+      sum += distances[n];
+      count++;
+    }
+  }
+  return sum / count;
+}
+
+// 255 when just seen, fading to 0 after FADE_MS
+float glowAt(int angle) {
+  return constrain(map(millis() - seenAtMs[angle], 0, FADE_MS, 255, 0), 0, 255);
+}
+
+// Objects are drawn as solid outlines: neighboring readings at about the same
+// distance are joined with a line, so a hand or a can shows as one clean shape
+// instead of a cloud of dots. Yellow = in range, red = closer than WARN_CM.
+void drawObjects() {
+  strokeCap(ROUND);
+  for (int angle = 0; angle <= 180; angle++) {
+    int cm = distances[angle];
+    if (!inRange(cm) || !hasNeighbor(angle)) continue;
+    float glow = glowAt(angle);
+    if (glow <= 0) continue;
+
+    color c = cm < WARN_CM ? NEAR_COLOR : FAR_COLOR;
+    float x = toScreenX(angle, smoothedCm(angle));
+    float y = toScreenY(angle, smoothedCm(angle));
+
+    // Soft glow under the line
+    stroke(c, glow * 0.25);
+    strokeWeight(16);
+    point(x, y);
+
+    // Join to the next angle if it is part of the same object
+    int next = angle + 1;
+    stroke(c, glow);
+    strokeWeight(6);
+    if (next <= 180 && inRange(distances[next]) && abs(distances[next] - cm) <= NEIGHBOR_CM) {
+      line(x, y, toScreenX(next, smoothedCm(next)), toScreenY(next, smoothedCm(next)));
+    } else {
+      point(x, y);
+    }
+  }
 }
 
 // Fading green wedge behind the sweep line (the "afterglow").
@@ -189,7 +249,7 @@ void drawSweepTrail() {
     int a2 = a1 - sweepDirection;
     if (a2 < 0 || a2 > 180) break;  // Stop at the edge of the radar
 
-    fill(80, 255, 80, map(i, 0, TRAIL_DEG, 110, 0));
+    fill(SWEEP, map(i, 0, TRAIL_DEG, 70, 0));
     triangle(centerX, centerY,
              toScreenX(a1, MAX_CM), toScreenY(a1, MAX_CM),
              toScreenX(a2, MAX_CM), toScreenY(a2, MAX_CM));
@@ -198,36 +258,12 @@ void drawSweepTrail() {
 
 // Bright line showing where the sensor is pointing right now
 void drawSweepLine() {
-  stroke(80, 255, 80);
+  stroke(SWEEP);
   strokeWeight(3);
   line(centerX, centerY, toScreenX(currentAngle, MAX_CM), toScreenY(currentAngle, MAX_CM));
-}
-
-// Text at the bottom: angle, distance and warning
-void drawInfoPanel() {
   noStroke();
-  fill(0);
-  rect(0, height - 80, width, 80);
-
-  textSize(24);
-  fill(0, 220, 0);
-  text("Angle: " + currentAngle + "°", 60, height - 32);
-
-  if (currentDistance >= 1 && currentDistance <= MAX_CM) {
-    text("Distance: " + currentDistance + " cm", 300, height - 32);
-  } else {
-    text("Distance: out of range", 300, height - 32);
-  }
-
-  if (currentDistance >= 1 && currentDistance < WARN_CM) {
-    fill(255, 40, 40);
-    text("OBJECT CLOSE", 700, height - 32);
-  }
-
-  if (port == null) {
-    fill(255, 40, 40);
-    text("NO ARDUINO FOUND - plug it in and restart", 700, height - 32);
-  }
+  fill(SWEEP);
+  ellipse(centerX, centerY, 12, 12);
 }
 
 // Bar across the top: project name on the left, team on the right
@@ -235,20 +271,75 @@ void drawTitleBar() {
   noStroke();
   fill(0);
   rect(0, 0, width, TITLE_BAR_H);
-  stroke(0, 140, 0);
+  stroke(GRID);
   strokeWeight(1);
   line(0, TITLE_BAR_H, width, TITLE_BAR_H);
 
-  fill(80, 255, 80);
+  fill(SWEEP);
   textSize(30);
   textAlign(LEFT, CENTER);
   text("SPARTAN ECHO", 30, TITLE_BAR_H / 2 - 2);
 
-  fill(0, 180, 0);
+  fill(GRID_TEXT);
   textSize(16);
   text("Ultrasonic Radar  |  Tech 60  |  SJSU", 270, TITLE_BAR_H / 2);
 
   textAlign(RIGHT, CENTER);
   text("Subir Khan & Dhiryen Moorthi", width - 30, TITLE_BAR_H / 2);
+  textAlign(LEFT, BASELINE);
+}
+
+// Bar across the bottom: angle, distance, nearest object and a CLEAR / OBJECT CLOSE badge
+void drawInfoBar() {
+  float top = height - INFO_BAR_H;
+  noStroke();
+  fill(0);
+  rect(0, top, width, INFO_BAR_H);
+  stroke(GRID);
+  strokeWeight(1);
+  line(0, top, width, top);
+
+  float mid = top + INFO_BAR_H / 2;
+  textAlign(LEFT, CENTER);
+  textSize(14);
+  fill(GRID_TEXT);
+  text("ANGLE", 40, mid - 16);
+  text("DISTANCE", 200, mid - 16);
+  text("NEAREST OBJECT", 420, mid - 16);
+
+  textSize(26);
+  fill(SWEEP);
+  text(currentAngle + "°", 40, mid + 12);
+  text(inRange(currentDistance) ? currentDistance + " cm" : "--", 200, mid + 12);
+
+  // Nearest object still on screen
+  int nearestAngle = -1;
+  for (int a = 0; a <= 180; a++) {
+    if (inRange(distances[a]) && hasNeighbor(a) && glowAt(a) > 0) {
+      if (nearestAngle < 0 || distances[a] < distances[nearestAngle]) nearestAngle = a;
+    }
+  }
+  text(nearestAngle < 0 ? "none" : distances[nearestAngle] + " cm at " + nearestAngle + "°", 420, mid + 12);
+
+  // Status badge
+  String status;
+  color badge;
+  if (port == null) {
+    status = "NO ARDUINO - PLUG IN AND RESTART";
+    badge = color(120);
+  } else if (currentDistance >= 1 && currentDistance < WARN_CM) {
+    status = "OBJECT CLOSE";
+    badge = NEAR_COLOR;
+  } else {
+    status = "CLEAR";
+    badge = color(0, 170, 70);
+  }
+  textSize(20);
+  float w = textWidth(status) + 40;
+  fill(badge);
+  rect(width - 40 - w, mid - 20, w, 40, 8);
+  fill(255);
+  textAlign(CENTER, CENTER);
+  text(status, width - 40 - w / 2, mid - 2);
   textAlign(LEFT, BASELINE);
 }
