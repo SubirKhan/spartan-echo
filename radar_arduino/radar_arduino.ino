@@ -11,8 +11,10 @@
     3. Send "angle,distance." to the laptop over USB (read by the Processing sketch)
 
   The laptop can also send commands back (one per line):
-    S     -> sweep back and forth (the default)
-    A90   -> stop and point at 90 degrees (any angle from 0 to 180)
+    S      -> sweep back and forth (the default)
+    A90    -> stop and point at 90 degrees (any angle from 0 to 180)
+    T6000  -> take 6000 ms for one sweep (2000 to 20000: lower = faster)
+    B0     -> buzzer off (LEDs still work),  B1 -> buzzer on (the default)
 */
 
 #include <Servo.h>
@@ -37,7 +39,7 @@ const float CM_PER_US = 0.0343;  // Speed of sound at about 20 C, in cm per micr
 const float OFFSET_CM = 0.0;     // Fixed correction added to every reading
 
 // ----- Smooth sweep -----
-const unsigned long SWEEP_MS = 6000;  // Time for one sweep (0 -> 180), in milliseconds
+const unsigned long SWEEP_MS = 6000;  // Starting time for one sweep (0 -> 180), in milliseconds
 const unsigned long PING_EVERY_MS = 30;  // Take a distance reading this often
 const int SERVO_MIN_US = 544;   // Servo pulse width at 0 degrees (Servo library default)
 const int SERVO_MAX_US = 2400;  // Servo pulse width at 180 degrees (Servo library default)
@@ -59,14 +61,18 @@ int lastReadings[3] = {0, 0, 0};      // The three most recent raw readings (for
 
 int fixedAngle = -1;                  // -1 = sweep mode, 0..180 = hold the sensor at this angle
 float servoAngle = 0;                 // Where the servo is pointing right now
-unsigned long lastMoveMs = 0;         // When servoAngle was last updated
+unsigned long sweepMs = SWEEP_MS;     // Time for one sweep (the laptop can change it)
+float sweepPhase = 0;                 // Progress through one back-and-forth: 0 -> 1 going up, 1 -> 2 coming back
+bool buzzerEnabled = true;            // The laptop can mute the buzzer
+unsigned long lastLoopMs = 0;         // When loop() last ran
 char command[8];                      // Command being received from the laptop
 int commandLength = 0;
 
 // Helper functions (written below loop)
 void readCommands();
-float turnToward(float target);
-float sweepAngle();
+void runCommand();
+float turnToward(float target, float dtMs);
+float sweepAngle(float dtMs);
 int measureDistanceCm();
 int filteredDistanceCm();
 int middleOfThree(int a, int b, int c);
@@ -92,18 +98,23 @@ void setup() {
     noTone(BUZZER_PIN);
     delay(120);
   }
+  lastLoopMs = millis();  // Start the sweep clock now (not counting the startup beeps)
 }
 
 void loop() {
-  // 0. Check for a command from the laptop (sweep, or hold a fixed angle)
+  // How long since the last loop (used to move the servo at a steady speed)
+  unsigned long now = millis();
+  float dtMs = now - lastLoopMs;
+  lastLoopMs = now;
+
+  // 0. Check for a command from the laptop (sweep, hold an angle, speed, buzzer)
   readCommands();
 
-  // 1. Move the servo: in sweep mode to where the clock says it should be right now,
-  //    otherwise to the fixed angle. turnToward() limits the speed, so switching modes
-  //    never makes the servo jump. writeMicroseconds gives much finer steps than
-  //    write(degrees), so the motion is smooth.
-  float target = (fixedAngle < 0) ? sweepAngle() : fixedAngle;
-  float angle = turnToward(target);
+  // 1. Move the servo: in sweep mode along the sweep, otherwise to the fixed angle.
+  //    turnToward() limits the speed, so switching modes never makes the servo jump.
+  //    writeMicroseconds gives much finer steps than write(degrees), so the motion is smooth.
+  float target = (fixedAngle < 0) ? sweepAngle(dtMs) : fixedAngle;
+  float angle = turnToward(target, dtMs);
   radarServo.writeMicroseconds(SERVO_MIN_US + angle * (SERVO_MAX_US - SERVO_MIN_US) / 180.0);
 
   // 2. Every PING_EVERY_MS, take a reading while the servo keeps moving.
@@ -121,19 +132,13 @@ void loop() {
   }
 }
 
-// Reads characters from the laptop. A full line is one command:
-//   "S" = sweep,  "A90" = hold at 90 degrees.
+// Reads characters from the laptop. A full line is one command.
 void readCommands() {
   while (Serial.available() > 0) {
     char c = Serial.read();
     if (c == '\n' || c == '\r') {
       command[commandLength] = '\0';
-      if (command[0] == 'S') {
-        fixedAngle = -1;
-      } else if (command[0] == 'A') {
-        int a = atoi(command + 1);
-        if (a >= 0 && a <= 180) fixedAngle = a;
-      }
+      runCommand();
       commandLength = 0;
     } else if (commandLength < (int)sizeof(command) - 1) {
       command[commandLength++] = c;
@@ -141,11 +146,29 @@ void readCommands() {
   }
 }
 
+// "S" = sweep, "A90" = hold at 90 degrees, "T6000" = sweep time, "B0"/"B1" = buzzer off/on
+void runCommand() {
+  if (command[0] == 'S') {
+    if (fixedAngle >= 0) {
+      // Start the sweep from where the sensor is pointing now (no jump back to 0).
+      // This is sweepAngle() worked backwards: angle -> progress.
+      sweepPhase = acos(1.0 - 2.0 * servoAngle / 180.0) / PI;
+    }
+    fixedAngle = -1;
+  } else if (command[0] == 'A') {
+    int a = atoi(command + 1);
+    if (a >= 0 && a <= 180) fixedAngle = a;
+  } else if (command[0] == 'T') {
+    long ms = atol(command + 1);
+    if (ms >= 2000 && ms <= 20000) sweepMs = ms;
+  } else if (command[0] == 'B') {
+    buzzerEnabled = (command[1] == '1');
+  }
+}
+
 // Moves servoAngle toward target, but no faster than MAX_TURN_DEG_PER_S.
-float turnToward(float target) {
-  unsigned long now = millis();
-  float maxStep = MAX_TURN_DEG_PER_S * (now - lastMoveMs) / 1000.0;
-  lastMoveMs = now;
+float turnToward(float target, float dtMs) {
+  float maxStep = MAX_TURN_DEG_PER_S * dtMs / 1000.0;
   if (target > servoAngle + maxStep) {
     servoAngle += maxStep;
   } else if (target < servoAngle - maxStep) {
@@ -156,13 +179,18 @@ float turnToward(float target) {
   return servoAngle;
 }
 
-// Where the servo should point right now (0 to 180 degrees), worked out from the clock.
-// It goes 0 -> 180 in SWEEP_MS, then 180 -> 0 in SWEEP_MS, and repeats.
+// Where the servo should point now (0 to 180 degrees) while sweeping.
+// It goes 0 -> 180 in sweepMs, then 180 -> 0 in sweepMs, and repeats.
+// sweepPhase moves forward a little every loop, so changing sweepMs only changes the speed
+// (the sensor never jumps to a new spot).
 // The cosine eases the speed down near each end, so the sensor turns around
 // gently instead of snapping back (kinder to the servo and the sensor holder).
-float sweepAngle() {
-  unsigned long t = millis() % (2 * SWEEP_MS);  // Where we are in one full back-and-forth
-  float progress = (float)t / SWEEP_MS;         // 0 -> 2
+float sweepAngle(float dtMs) {
+  sweepPhase += dtMs / sweepMs;
+  while (sweepPhase >= 2.0) {
+    sweepPhase -= 2.0;                          // Finished one back-and-forth: start again
+  }
+  float progress = sweepPhase;                  // 0 -> 1 going up
   if (progress > 1.0) {
     progress = 2.0 - progress;                  // Coming back: 1 -> 0
   }
@@ -221,8 +249,9 @@ void updateAlerts(int distance) {
 //   30 cm or more (or nothing) -> silent
 //   10 to 29 cm               -> beeps, faster as the object gets closer
 //   under 10 cm               -> solid tone
+//   muted by the laptop (B0)   -> silent
 void updateBuzzer(int distance) {
-  if (distance == 0 || distance >= WARN_CM) {
+  if (!buzzerEnabled || distance == 0 || distance >= WARN_CM) {
     buzzerOn = false;
   } else if (distance < SOLID_CM) {
     buzzerOn = true;

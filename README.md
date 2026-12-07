@@ -56,12 +56,29 @@ The board is powered from the laptop's USB cable.
 
 | Control | What it does |
 |---|---|
-| **SWEEP** button or **S** key | Sensor sweeps back and forth (the default) |
-| **0° … 180°** buttons | Sensor stops and points at that angle |
+| **SENSOR: SWEEP** button or **S** key | Sensor sweeps back and forth (the default) |
+| **SENSOR: 0° … 180°** buttons | Sensor stops and points at that angle |
 | Click on the radar | Sensor points where you clicked |
 | **←** / **→** arrow keys | Turn the sensor 5° left / right |
+| **SPEED: SLOW / NORMAL / FAST** | One sweep takes 9 s / 6 s / 3.5 s |
+| **RANGE** | How far out the radar screen reaches (40 / 60 / 100 cm, or 16 / 24 / 40 in) |
+| **UNITS: CM / IN** | Show distances in centimeters or inches |
+| **BUZZER: ON / OFF** | Turn the buzzer on or off (the LEDs still work) |
+| **F** key | Full screen on / off (**Esc** also leaves full screen) |
+| **P** key | Save a screenshot to the Desktop |
 
-The display sends these to the Arduino as text lines: `S` to sweep, `A90` to hold at 90°.
+When something is closer than 30 cm, the radar edges glow red and the status badge pulses,
+faster as the object gets closer (like the buzzer).
+
+The display sends commands to the Arduino as text lines:
+
+| Command | Meaning |
+|---|---|
+| `S` | Sweep back and forth |
+| `A90` | Hold the sensor at 90° (any angle 0–180) |
+| `T6000` | Take 6000 ms for one sweep (2000–20000) |
+| `B0` / `B1` | Buzzer off / on |
+
 You can type the same lines into the Arduino Serial Monitor (set the line ending to "Newline").
 
 **Only one program can use the serial port at a time.** If Processing shows "Port busy",
