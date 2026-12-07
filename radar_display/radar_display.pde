@@ -20,13 +20,14 @@ final int PORT_INDEX = 0;
 final int BAUD_RATE  = 9600;  // Must match Serial.begin() in the Arduino sketch
 
 // ----- Radar settings -----
-final int MAX_CM  = 100;  // Outer ring of the radar
+final int MAX_CM  = 60;   // Outer ring of the radar (60 cm keeps walls/furniture off the screen)
 final int WARN_CM = 30;   // Closer than this = "OBJECT CLOSE"
 
 // ----- Afterglow -----
 final int TRAIL_DEG = 25;     // How many degrees of fading green trail follow the sweep line
-final int FADE_MS   = 8000;   // How long an object dot takes to fade to dim
-final int MIN_GLOW  = 70;     // Faded dots stay this bright (0-255) until the sweep updates them
+final int FADE_MS   = 6000;   // How long an object dot takes to fade out completely
+final int MIN_GLOW  = 0;      // 0 = old dots disappear if the sweep doesn't see them again
+final int NEIGHBOR_CM = 5;    // A dot only shows if the next angle saw something within this many cm (hides stray echoes)
 
 // ----- Title bar -----
 final int TITLE_BAR_H = 64;
@@ -122,14 +123,15 @@ float toScreenY(float angle, float cm) {
   return centerY - sin(radians(angle)) * cm * radius / MAX_CM;
 }
 
-// Range rings at 25/50/75/100 cm and angle lines every 30 degrees
+// Four range rings (every MAX_CM/4 cm) and angle lines every 30 degrees
 void drawGrid() {
   stroke(0, 140, 0);
   strokeWeight(1.5);
   noFill();
   textSize(14);
 
-  for (int cm = 25; cm <= MAX_CM; cm += 25) {
+  int ringStep = MAX_CM / 4;
+  for (int cm = ringStep; cm <= MAX_CM; cm += ringStep) {
     float d = 2 * cm * radius / MAX_CM;
     arc(centerX, centerY, d, d, PI, TWO_PI);
 
@@ -156,14 +158,26 @@ void drawObjects() {
   strokeWeight(8);
   for (int angle = 0; angle <= 180; angle++) {
     int cm = distances[angle];
-    if (cm >= 1 && cm <= MAX_CM) {
+    if (cm >= 1 && cm <= MAX_CM && hasNeighbor(angle)) {
       int ageMs = millis() - seenAtMs[angle];
       float glow = constrain(map(ageMs, 0, FADE_MS, 255, MIN_GLOW), MIN_GLOW, 255);
+      if (glow <= 0) continue;
       if (cm < WARN_CM) stroke(255, 40, 40, glow);   // close: red, same as the LED
       else              stroke(255, 200, 0, glow);   // far: yellow
       point(toScreenX(angle, cm), toScreenY(angle, cm));
     }
   }
+}
+
+// True if the angle next to this one saw something at about the same distance.
+// Real objects are wider than 1 degree, so a dot with no neighbor is usually a stray echo.
+boolean hasNeighbor(int angle) {
+  int cm = distances[angle];
+  for (int n = angle - 1; n <= angle + 1; n += 2) {
+    if (n < 0 || n > 180) continue;
+    if (distances[n] >= 1 && abs(distances[n] - cm) <= NEIGHBOR_CM) return true;
+  }
+  return false;
 }
 
 // Fading green wedge behind the sweep line (the "afterglow").
