@@ -149,8 +149,9 @@ void drawGrid() {
   }
 }
 
-// A red mark for every angle where something was detected within range.
-// New marks are bright red and slowly dim, like an old radar screen.
+// A mark for every angle where something was detected within range.
+// Yellow = in range but safe (LED green), red = closer than WARN_CM (LED red).
+// New marks are bright and slowly dim, like an old radar screen.
 void drawObjects() {
   strokeWeight(8);
   for (int angle = 0; angle <= 180; angle++) {
@@ -158,7 +159,8 @@ void drawObjects() {
     if (cm >= 1 && cm <= MAX_CM) {
       int ageMs = millis() - seenAtMs[angle];
       float glow = constrain(map(ageMs, 0, FADE_MS, 255, MIN_GLOW), MIN_GLOW, 255);
-      stroke(255, 40, 40, glow);
+      if (cm < WARN_CM) stroke(255, 40, 40, glow);   // close: red, same as the LED
+      else              stroke(255, 200, 0, glow);   // far: yellow
       point(toScreenX(angle, cm), toScreenY(angle, cm));
     }
   }
