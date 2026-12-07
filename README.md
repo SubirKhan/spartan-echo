@@ -58,6 +58,7 @@ The board is powered from the laptop's USB cable.
 |---|---|
 | **SENSOR: SWEEP** button or **S** key | Sensor sweeps back and forth (the default) |
 | **SENSOR: 0° … 180°** buttons | Sensor stops and points at that angle |
+| **BEAM: ON / OFF** | Show the sensor's sound beam: a cone about 30° wide. The colored arc inside it shows every spot the echo could have come from (the sensor knows how far, not exactly where in the cone) |
 | Click on the radar | Sensor points where you clicked |
 | **←** / **→** arrow keys | Turn the sensor 5° left / right |
 | **SPEED: SLOW / NORMAL / FAST** | One sweep takes 9 s / 6 s / 3.5 s |
@@ -68,7 +69,11 @@ The board is powered from the laptop's USB cable.
 | **P** key | Save a screenshot to the Desktop |
 
 When something is closer than 30 cm, the radar edges glow red and the status badge pulses,
-faster as the object gets closer (like the buzzer).
+faster as the object gets closer (like the buzzer). The nearest object gets a pulsing ring and
+a distance label.
+
+If the USB cable comes out, the badge turns amber ("NO SIGNAL"). Plug it back in and the
+display reconnects by itself and sends the Arduino the current settings again.
 
 The display sends commands to the Arduino as text lines:
 

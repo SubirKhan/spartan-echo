@@ -7,6 +7,7 @@
 
   Buttons (some send a command line to the Arduino, shown in quotes):
     SENSOR  SWEEP / 0° ... 180°    sweep back and forth, or hold the sensor at one angle  ("S", "A90")
+    BEAM    ON / OFF               show the sensor's sound beam (a cone about 30° wide)
     SPEED   SLOW / NORMAL / FAST   how fast the sensor sweeps                              ("T9000", "T6000", "T3500")
     RANGE                          how far out the radar screen reaches
     UNITS   CM / IN                centimeters or inches
@@ -18,6 +19,9 @@
     S                       back to sweeping
     F                       full screen on / off (Esc also leaves full screen)
     P                       save a screenshot to the Desktop
+
+  If the USB cable comes out, the badge says NO SIGNAL and the display reconnects by itself
+  when it is plugged back in (and sends the Arduino the current settings again).
 
   IMPORTANT: Close the Arduino IDE Serial Monitor before running this.
   Only one program can use the serial port at a time.
@@ -48,6 +52,12 @@ final int NEIGHBOR_CM  = 5;     // Readings this close in distance belong to the
 final int NEIGHBOR_DEG = 3;     // ...if they are at most this many degrees apart. A reading with no
                                 // neighbor is hidden (it is usually a stray echo).
 final int NUDGE_DEG    = 5;     // How far one arrow-key press turns the sensor
+final int BEAM_HALF_DEG = 15;   // The sensor's sound spreads out about 15° to each side of where it points
+
+// ----- Connection -----
+final int NO_SIGNAL_MS = 1500;  // Show "NO SIGNAL" after this long without a message
+final int LOST_MS      = 3000;  // After this long, close the port and look for the Arduino again
+final int RETRY_MS     = 2000;  // How often to look for the Arduino while it is unplugged
 
 // ----- Layout -----
 // Everything is drawn on a PAGE_W x PAGE_H "page" that is scaled to fit the window,
@@ -72,7 +82,10 @@ final color WARN_TEXT  = color(230, 80, 80);
 
 Serial port;
 int portOpenedMs = 0;
+int lastMessageMs = -1;          // When the last message arrived from the Arduino
+int lastRetryMs = 0;             // When we last looked for the Arduino
 boolean sentSettings = false;    // Have we told the Arduino the current settings since it restarted?
+int nearestAngle = -1;           // Angle of the nearest object on screen (-1 = none)
 
 int currentAngle = 0;
 int currentDistance = 0;
@@ -87,6 +100,7 @@ int rangeIndex    = 1;       // 60 cm / 24 in
 boolean useInches = false;
 boolean buzzerOn  = true;
 boolean isFullScreen = false;
+boolean showBeam  = true;
 
 // Radar geometry (on the page)
 final float centerX = PAGE_W / 2;                  // Center of the radar (bottom middle)
@@ -116,18 +130,14 @@ void setup() {
 
   String portName = findArduinoPort();
   if (portName == null) {
-    println("No Arduino found. Plug it in and run the sketch again.");
+    println("No Arduino found yet. Plug it in - the display connects by itself.");
     return;
   }
-  println("Using port: " + portName);
-  port = new Serial(this, portName, BAUD_RATE);
-  port.bufferUntil('.');  // Call serialEvent() each time a full message arrives
-  portOpenedMs = millis();
+  openPort(portName);
 }
 
-// Picks the Arduino's USB port so nobody has to set PORT_INDEX by hand.
-// On a Mac, the "/dev/cu." version of the port is the one to use.
-String findArduinoPort() {
+// Finds a port that looks like a USB Arduino. On a Mac, the "/dev/cu." version is the one to use.
+String findUsbPort() {
   String[] ports = Serial.list();
   for (String p : ports) {
     if (p.startsWith("/dev/cu.") && (p.contains("usbserial") || p.contains("usbmodem"))) return p;
@@ -135,8 +145,58 @@ String findArduinoPort() {
   for (String p : ports) {
     if (p.contains("usbserial") || p.contains("usbmodem") || p.contains("ttyUSB") || p.contains("ttyACM")) return p;
   }
+  return null;
+}
+
+// Picks the Arduino's USB port so nobody has to set PORT_INDEX by hand.
+// If none looks like an Arduino (e.g. on Windows), it falls back to PORT_INDEX.
+String findArduinoPort() {
+  String usb = findUsbPort();
+  if (usb != null) return usb;
+  String[] ports = Serial.list();
   if (PORT_INDEX < ports.length) return ports[PORT_INDEX];
   return null;
+}
+
+void openPort(String portName) {
+  if (portName == null) return;
+  println("Using port: " + portName);
+  try {
+    port = new Serial(this, portName, BAUD_RATE);
+    port.bufferUntil('.');  // Call serialEvent() each time a full message arrives
+    portOpenedMs = millis();
+    sentSettings = false;   // The Arduino restarts when the port opens: send it the settings again
+  } catch (Exception e) {
+    println("Could not open " + portName + " (" + e.getMessage() + ")");
+    port = null;
+  }
+}
+
+// Called every frame. If the Arduino goes quiet (USB cable pulled out), close the port and
+// keep looking for it, so plugging it back in reconnects by itself.
+void checkConnection() {
+  int now = millis();
+  if (port != null) {
+    int heardMs = max(lastMessageMs, portOpenedMs + 2500);  // Give it 2.5 s to restart after opening
+    if (now - heardMs > LOST_MS) {
+      println("Lost the Arduino - waiting for it to be plugged back in");
+      try {
+        port.stop();
+      } catch (Exception e) {
+        // The port may already be gone; that's fine
+      }
+      port = null;
+      lastRetryMs = now;
+    }
+  } else if (now - lastRetryMs > RETRY_MS) {
+    lastRetryMs = now;
+    openPort(findUsbPort());
+  }
+}
+
+// Is the Arduino sending messages right now?
+boolean receiving() {
+  return lastMessageMs >= portOpenedMs && millis() - lastMessageMs < NO_SIGNAL_MS;
 }
 
 // Runs automatically whenever a message ending in '.' arrives
@@ -168,9 +228,11 @@ void serialEvent(Serial p) {
   currentDistance = distance;
   distances[angle] = distance;  // Overwrites what we saw here on the last sweep
   seenAtMs[angle] = millis();
+  lastMessageMs = millis();
 }
 
 void draw() {
+  checkConnection();
   restoreWindowIfDue();
   rangeCm = useInches ? RANGE_IN[rangeIndex] * CM_PER_IN : RANGE_CM[rangeIndex];
   int now = millis();
@@ -192,9 +254,12 @@ void draw() {
   drawWarningZone();
   drawGrid();
   drawSweepTrail();
+  drawBeam();
+  findNearest();
   drawObjects();
   drawSweepLine();
   drawHeldBlip();
+  drawNearestMarker();
   drawAlertGlow();
   drawTitleBar();
   drawControls();
@@ -336,8 +401,10 @@ void makeButtons() {
 
   buttons.add(new UiButton("sensor", -1, 100, row1, 84));
   for (int i = 0; i <= 6; i++) {
-    buttons.add(new UiButton("sensor", i * 30, 192 + i * 66, row1, 58));
+    buttons.add(new UiButton("sensor", i * 30, 192 + i * 62, row1, 56));
   }
+  buttons.add(new UiButton("beam", 1, 702, row1, 50));
+  buttons.add(new UiButton("beam", 0, 758, row1, 54));
   float x = 928;
   for (int i = 0; i < SPEED_MS.length; i++) {
     float w = (i == 1) ? 86 : 70;
@@ -355,7 +422,7 @@ void makeButtons() {
 }
 
 class UiButton {
-  String group;   // "sensor", "speed", "range", "units" or "buzzer"
+  String group;   // "sensor", "beam", "speed", "range", "units" or "buzzer"
   int value;      // What this button picks (an angle, or an index into a list, or 0/1)
   float x, y, w;
 
@@ -385,11 +452,13 @@ class UiButton {
     if (group.equals("speed"))  return speedIndex == value;
     if (group.equals("range"))  return rangeIndex == value;
     if (group.equals("units"))  return useInches == (value == 1);
+    if (group.equals("beam"))   return showBeam == (value == 1);
     return buzzerOn == (value == 1);
   }
 
   void press() {
     if (group.equals("sensor"))     setMode(value);
+    else if (group.equals("beam"))  showBeam = (value == 1);
     else if (group.equals("speed")) setSpeed(value);
     else if (group.equals("range")) rangeIndex = value;
     else if (group.equals("units")) useInches = (value == 1);
@@ -400,7 +469,7 @@ class UiButton {
 // ----- "Too close" warning -----
 
 boolean isAlert() {
-  return currentDistance >= 1 && currentDistance < WARN_CM;
+  return receiving() && currentDistance >= 1 && currentDistance < WARN_CM;
 }
 
 // The warning pulses faster as the object gets closer (like the buzzer): 300 ms at 10 cm, 900 ms at 30 cm
@@ -651,6 +720,84 @@ void drawSweepTrail() {
   }
 }
 
+// The sensor's sound spreads out in a cone about 30° wide (15° each side), not a thin line.
+// Anything inside the cone can send the echo back, so the sensor knows HOW FAR the nearest
+// thing is, but not exactly WHERE in the cone it is. The colored arc shows every spot it could be.
+void drawBeam() {
+  if (!showBeam) return;
+  float lo = constrain(currentAngle - BEAM_HALF_DEG, 0, 180);
+  float hi = constrain(currentAngle + BEAM_HALF_DEG, 0, 180);
+
+  noStroke();
+  fill(SWEEP, 16);
+  arc(centerX, centerY, 2 * radius, 2 * radius, radians(-hi), radians(-lo), PIE);
+
+  // Dashed edges of the cone (skipped where the cone is cut off by the edge of the radar)
+  stroke(SWEEP, 90);
+  strokeWeight(1);
+  for (float edge = currentAngle - BEAM_HALF_DEG; edge <= currentAngle + BEAM_HALF_DEG; edge += 2 * BEAM_HALF_DEG) {
+    if (edge < 0 || edge > 180) continue;
+    float c = cos(radians(edge)), s = sin(radians(edge));
+    for (float r = 10; r < radius; r += 16) {
+      float r2 = min(r + 8, radius);
+      line(centerX + c * r, centerY - s * r, centerX + c * r2, centerY - s * r2);
+    }
+  }
+
+  // Where the echo could have come from
+  if (receiving() && inRange(currentDistance)) {
+    color col = currentDistance < WARN_CM ? NEAR_COLOR : FAR_COLOR;
+    float d = 2 * currentDistance * radius / rangeCm;
+    noFill();
+    stroke(col, 110);
+    strokeWeight(3);
+    strokeCap(ROUND);
+    arc(centerX, centerY, d, d, radians(-hi), radians(-lo));
+  }
+}
+
+// Finds the nearest object still on screen (used by the marker and the info bar)
+void findNearest() {
+  nearestAngle = -1;
+  for (int a = 0; a <= 180; a++) {
+    if (inRange(distances[a]) && passesFilter(a) && glowAt(a) > 0) {
+      if (nearestAngle < 0 || distances[a] < distances[nearestAngle]) nearestAngle = a;
+    }
+  }
+}
+
+// Pulsing ring and distance label on the nearest object
+void drawNearestMarker() {
+  if (nearestAngle < 0) return;
+  int cm = distances[nearestAngle];
+  float sx = toScreenX(nearestAngle, smoothedCm(nearestAngle));
+  float sy = toScreenY(nearestAngle, smoothedCm(nearestAngle));
+  color col = cm < WARN_CM ? NEAR_COLOR : FAR_COLOR;
+
+  float grow = (millis() % 1200) / 1200.0;  // 0 -> 1 every 1.2 seconds
+  noFill();
+  strokeWeight(2);
+  stroke(col, 220 * (1 - grow));
+  ellipse(sx, sy, 18 + 34 * grow, 18 + 34 * grow);  // Ring that grows and fades, like a ping
+  stroke(col);
+  ellipse(sx, sy, 18, 18);
+
+  String label = "NEAREST  " + distanceText(cm);
+  textSize(14);
+  float w = textWidth(label) + 18;
+  float lx = sx + 16;
+  float ly = sy - 38;
+  if (lx + w > PAGE_W - 20) lx = sx - 16 - w;   // Keep the label on the page
+  if (ly < CONTROLS_BOTTOM + 8) ly = sy + 14;
+  noStroke();
+  fill(0, 200);
+  rect(lx, ly, w, 26, 6);
+  fill(col);
+  textAlign(LEFT, CENTER);
+  text(label, lx + 9, ly + 12);
+  textAlign(LEFT, BASELINE);
+}
+
 // Bright line showing where the sensor is pointing right now
 void drawSweepLine() {
   stroke(SWEEP);
@@ -664,7 +811,7 @@ void drawSweepLine() {
 // While the sensor is held at one angle, the object it sees is a single reading, which would be
 // a tiny dot under the sweep line. Draw it as a short arc across the sensor's beam instead.
 void drawHeldBlip() {
-  if (selectedMode < 0 || !inRange(currentDistance)) return;
+  if (selectedMode < 0 || !receiving() || !inRange(currentDistance)) return;
   color c = currentDistance < WARN_CM ? NEAR_COLOR : FAR_COLOR;
   float d = 2 * currentDistance * radius / rangeCm;
   noFill();
@@ -719,6 +866,7 @@ void drawControls() {
   textSize(14);
   textAlign(LEFT, CENTER);
   text("SENSOR", 30, mid1);
+  text("BEAM", 652, mid1);
   text("SPEED", 868, mid1);
   text("RANGE", 30, mid2);
   text("UNITS", 362, mid2);
@@ -766,23 +914,20 @@ void drawInfoBar() {
   textSize(26);
   fill(SWEEP);
   text(currentAngle + "°", 40, mid + 12);
-  text(inRange(currentDistance) ? distanceText(currentDistance) : "--", 200, mid + 12);
+  text(receiving() && inRange(currentDistance) ? distanceText(currentDistance) : "--", 200, mid + 12);
 
-  // Nearest object still on screen
-  int nearestAngle = -1;
-  for (int a = 0; a <= 180; a++) {
-    if (inRange(distances[a]) && passesFilter(a) && glowAt(a) > 0) {
-      if (nearestAngle < 0 || distances[a] < distances[nearestAngle]) nearestAngle = a;
-    }
-  }
   text(nearestAngle < 0 ? "none" : distanceText(distances[nearestAngle]) + " at " + nearestAngle + "°", 420, mid + 12);
 
   // Status badge
   String status;
   color badge;
   if (port == null) {
-    status = "NO ARDUINO - PLUG IN AND RESTART";
+    status = "NO ARDUINO - CHECK USB CABLE";
     badge = color(120);
+  } else if (!receiving()) {
+    // Just opened (the Arduino takes ~2 s to restart), or the messages stopped
+    status = lastMessageMs < portOpenedMs ? "CONNECTING..." : "NO SIGNAL - CHECK USB CABLE";
+    badge = color(200, 140, 0);
   } else if (isAlert()) {
     status = "OBJECT CLOSE  " + distanceText(currentDistance);
     badge = lerpColor(NEAR_COLOR, color(255, 130, 130), pulse());
