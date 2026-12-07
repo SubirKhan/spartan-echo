@@ -1,0 +1,3 @@
+# Built Mac app (make it with ./build_mac_app.sh)
+export/
+.DS_Store

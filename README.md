@@ -89,6 +89,21 @@ You can type the same lines into the Arduino Serial Monitor (set the line ending
 **Only one program can use the serial port at a time.** If Processing shows "Port busy",
 close the Arduino IDE Serial Monitor (or any other program using the port) and try again.
 
+## 3. Make the Mac app (optional)
+
+On a Mac with Apple Silicon and Processing 4 in `/Applications`, run:
+
+```
+./build_mac_app.sh ~/Desktop
+```
+
+This makes **Spartan Echo.app** (with the radar icon in `assets/`) on the Desktop. Leave out
+`~/Desktop` to put it in `export/` instead. The app includes its own Java, so it runs without
+Processing. On another Mac, the first time: right-click the app → **Open** → **Open**.
+
+The script is needed because Processing 4.5.8's **Export Application** can't include Java on
+this Mac: it exports without Java, then adds Processing's own Java, the icon and the name.
+
 ## Testing without the parts
 
 The Arduino sketch can be built and simulated in [Tinkercad Circuits](https://www.tinkercad.com/circuits),
