@@ -68,4 +68,4 @@ Sound travels about 0.034 cm per microsecond, and the pulse goes there and back,
 distance_cm = echo_time_us * 0.034 / 2
 ```
 
-If no echo returns within 30 ms, the Arduino sends a distance of 0 (nothing detected).
+If no echo returns within 12 ms (about 2 m), the Arduino sends a distance of 0 (nothing detected).
