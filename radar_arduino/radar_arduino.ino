@@ -112,7 +112,13 @@ int measureDistanceCm() {
 
 // Red LED + buzzer when an object is close, green LED otherwise.
 void updateAlerts(int distance) {
-  bool tooClose = (distance > 0 && distance < WARN_CM);
+  // Only warn after 2 close readings in a row, so one stray echo
+  // doesn't make the buzzer chirp at random.
+  static int closeReadings = 0;
+  if (distance > 0 && distance < WARN_CM) closeReadings++;
+  else                                    closeReadings = 0;
+  bool tooClose = (closeReadings >= 2);
+  if (!tooClose) distance = 0;  // Keep the buzzer quiet too
 
   digitalWrite(RED_LED_PIN, tooClose ? HIGH : LOW);
   digitalWrite(GREEN_LED_PIN, tooClose ? LOW : HIGH);
